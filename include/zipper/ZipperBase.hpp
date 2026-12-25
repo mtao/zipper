@@ -112,15 +112,8 @@ class ZipperBase
             return std::move(m_expression);
         }
     }
-    auto expression()
-        && -> std::conditional_t<std::is_reference_v<Expression>,
-                                 std::remove_reference_t<Expression> &,
-                                 Expression &&> {
-        if constexpr (std::is_reference_v<Expression>) {
-            return m_expression;
-        } else {
-            return std::move(m_expression);
-        }
+    auto expression() && -> decltype(auto) {
+        return (std::move(*this).m_expression);
     }
     auto extents() const -> extents_type { return expression().extents(); }
     [[nodiscard]] constexpr auto extent(rank_type i) const -> index_type {

@@ -49,7 +49,8 @@ class PartialReductionDispatcher {
     /// dispatcher, otherwise yields an lvalue (copy source or reference).
     template <typename Self>
     auto forward_expression(this Self &&self) -> decltype(auto) {
-        if constexpr (std::is_reference_v<ExprType>) {
+        // Member access to a reference member yields an lvalue, even for T&&.
+        if constexpr (std::is_rvalue_reference_v<ExprType>) {
             return static_cast<ExprType>(self.m_expression);
         } else {
             return (std::forward<Self>(self).m_expression);
