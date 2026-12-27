@@ -138,10 +138,16 @@ TEST_CASE("pseudoinverse_rank_deficient", "[pseudoinverse]") {
     REQUIRE(M_pinv_res);
     auto M_pinv = *M_pinv_res;
 
-    // Verify MP condition 1: M * M+ * M = M
+    // Verify MP condition 2: M+ * M * M+ = M+
     auto MpM = Matrix<double, 2, 2>(M_pinv * M);
     auto MpMM = Matrix<double, 2, 2>(MpM * M_pinv);
-    // Actually check A * A+ * A = A
+    for (index_type i = 0; i < 2; ++i) {
+        for (index_type j = 0; j < 2; ++j) {
+            CHECK(MpMM(i, j) == Catch::Approx(M_pinv(i, j)).margin(1e-8));
+        }
+    }
+
+    // Verify MP condition 1: M * M+ * M = M
     auto MMp = Matrix<double, 2, 2>(M * M_pinv);
     auto MMpM = Matrix<double, 2, 2>(MMp * M);
     for (index_type i = 0; i < 2; ++i) {

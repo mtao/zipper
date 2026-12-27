@@ -20,6 +20,11 @@ std::size_t allocations = 0;
 }
 
 // Scoped below to evaluation only, excluding Catch's own allocations.
+// GCC misidentifies the paired replacement allocators below as mismatched.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 auto operator new(std::size_t size) -> void * {
     if (void *ptr = std::malloc(size == 0 ? 1 : size)) {
         if (count_allocations) {
@@ -36,6 +41,9 @@ void operator delete(void *ptr, std::size_t) noexcept { std::free(ptr); }
 auto operator new[](std::size_t size) -> void * { return operator new(size); }
 void operator delete[](void *ptr) noexcept { std::free(ptr); }
 void operator delete[](void *ptr, std::size_t) noexcept { std::free(ptr); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 struct Counted {

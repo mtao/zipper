@@ -263,10 +263,6 @@ auto plu_solve(const ADerived &A, const BDerived &b)
         Vector<typename std::decay_t<ADerived>::value_type,
                std::decay_t<ADerived>::extents_type::static_extent(0)>,
         solver::SolverError> {
-    using AType = std::decay_t<ADerived>;
-    using T = typename AType::value_type;
-    constexpr index_type N = AType::extents_type::static_extent(0);
-
     if (auto valid = detail::validate_rhs(A.extent(0), b, "PLU solve");
         !valid) {
         return std::unexpected(std::move(valid.error()));
