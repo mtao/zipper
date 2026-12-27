@@ -403,7 +403,6 @@ auto qr_solve(const ADerived &A, const BDerived &b)
         Vector<typename std::decay_t<ADerived>::value_type,
                std::decay_t<ADerived>::extents_type::static_extent(1)>,
         solver::SolverError> {
-    using AType = std::decay_t<ADerived>;
     if (auto valid = detail::validate_not_wide(A, "QR solve"); !valid) {
         return std::unexpected(std::move(valid.error()));
     }
@@ -444,7 +443,6 @@ auto qr_solve_full(const ADerived &A, const BDerived &b)
         Vector<typename std::decay_t<ADerived>::value_type,
                std::decay_t<ADerived>::extents_type::static_extent(1)>,
         solver::SolverError> {
-    using AType = std::decay_t<ADerived>;
     if (auto valid = detail::validate_not_wide(A, "full QR solve"); !valid) {
         return std::unexpected(std::move(valid.error()));
     }
