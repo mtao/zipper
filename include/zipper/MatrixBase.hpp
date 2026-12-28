@@ -245,7 +245,7 @@ class MatrixBase : public ZipperBase<MatrixBase, Expr> {
                      MatrixBase, BDerived>)
     auto solve(const BDerived &b) const {
         if constexpr (Triangular<expression_type>) {
-            return utils::solver::triangular_solve(expression(), b);
+            return zipper::solve(expression(), b);
         } else {
             return expression().solve(b);
         }

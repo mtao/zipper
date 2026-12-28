@@ -35,10 +35,12 @@
 ///      TriangularView for back-substitution.
 
 #include "UnaryExpressionBase.hpp"
+#include "zipper/detail/member_child_storage.hpp"
 #include "zipper/concepts/Expression.hpp"
 #include "zipper/concepts/Vector.hpp"
 #include "zipper/expression/TriangularMode.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
 
 namespace zipper::expression {
 
@@ -163,10 +165,8 @@ public:
     using child_extents_type = typename child_traits::extents_type;
 
     // ── Constructors ─────────────────────────────────────────────────────
-    TriangularView(const TriangularView &o)
-        : TriangularView(o.expression()) {}
-    TriangularView(TriangularView &&o)
-        : TriangularView(o.expression()) {}
+    TriangularView(const TriangularView &) = default;
+    TriangularView(TriangularView &&) = default;
 
     auto operator=(const TriangularView &) -> TriangularView & = delete;
     auto operator=(TriangularView &&) -> TriangularView & = delete;
@@ -186,6 +186,34 @@ public:
     // ── Compile-time mode ────────────────────────────────────────────────
     /// @brief The triangular mode used by this view (compile-time constant).
     constexpr static TriangularMode mode = Mode;
+    constexpr static auto sparse_outer_dim =
+        zipper::expression::detail::sparse_outer_dim_v<ExpressionType>;
+
+    /// Visit the child support intersected with this view in storage order.
+    void visit_sparse_slice(index_type outer, auto &&visit) const
+        requires(zipper::expression::detail::HasSparseSlices<ExpressionType>)
+    {
+        constexpr bool unit = has_flag(Mode, TriangularMode::UnitDiag);
+        constexpr bool zero = has_flag(Mode, TriangularMode::ZeroDiag);
+        constexpr bool lower = has_flag(Mode, TriangularMode::Lower);
+        constexpr bool upper = has_flag(Mode, TriangularMode::Upper);
+        bool add_diagonal = unit && outer < Base::extent(1 - sparse_outer_dim);
+        expression().visit_sparse_slice(outer, [&](index_type inner, const auto &value) {
+            if constexpr (unit) {
+                if (add_diagonal && inner >= outer) {
+                    visit(outer, value_type{1});
+                    add_diagonal = false;
+                }
+            }
+            const auto row = sparse_outer_dim == 0 ? outer : inner;
+            const auto col = sparse_outer_dim == 0 ? inner : outer;
+            if ((lower && row > col) || (upper && row < col) ||
+                (!unit && !zero && row == col)) {
+                visit(inner, value);
+            }
+        });
+        if (add_diagonal) { visit(outer, value_type{1}); }
+    }
 
     // ── Coefficient access ───────────────────────────────────────────────
     /// @brief Returns the triangular-view coefficient at (row, col).
@@ -266,6 +294,23 @@ public:
     template <rank_type D>
         requires(D < 2)
     auto index_set(index_type other_idx) const {
+        namespace nz = zipper::expression::detail;
+        if constexpr (nz::HasIndexSet<std::remove_cvref_t<ExpressionType>>) {
+            auto support = nz::range_intersection(
+                expression().template index_set<D>(other_idx), triangle_indices<D>(other_idx));
+            if constexpr (has_flag(Mode, TriangularMode::UnitDiag)) {
+                return nz::with_index(support, other_idx, Base::extent(D));
+            } else {
+                return support;
+            }
+        } else {
+            return triangle_indices<D>(other_idx);
+        }
+    }
+
+private:
+    template <rank_type D>
+    auto triangle_indices(index_type other_idx) const {
         using CR = zipper::expression::detail::ContiguousIndexRange;
         // Contiguous range starting at compile-time 0 (zero storage for
         // the lower bound thanks to [[no_unique_address]]).
@@ -286,7 +331,7 @@ public:
             } else if constexpr (has_flag(Mode, TriangularMode::Lower)) {
                 if constexpr (has_flag(Mode, TriangularMode::ZeroDiag)) {
                     // StrictlyLower: cols [0, row)
-                    return CR0{static_index_t<0>{}, other_idx};
+                    return CR0{static_index_t<0>{}, std::min(other_idx, ncols)};
                 } else {
                     // Lower or UnitLower: cols [0, row+1)
                     return CR0{static_index_t<0>{},
@@ -298,7 +343,7 @@ public:
                     return CR{std::min(other_idx + 1, ncols), ncols};
                 } else {
                     // Upper or UnitUpper: cols [row, ncols)
-                    return CR{other_idx, ncols};
+                    return CR{std::min(other_idx, ncols), ncols};
                 }
             }
         } else {
@@ -318,12 +363,12 @@ public:
                     return CR{std::min(other_idx + 1, nrows), nrows};
                 } else {
                     // Lower or UnitLower: rows [col, nrows)
-                    return CR{other_idx, nrows};
+                    return CR{std::min(other_idx, nrows), nrows};
                 }
             } else {
                 if constexpr (has_flag(Mode, TriangularMode::ZeroDiag)) {
                     // StrictlyUpper: rows [0, col)
-                    return CR0{static_index_t<0>{}, other_idx};
+                    return CR0{static_index_t<0>{}, std::min(other_idx, nrows)};
                 } else {
                     // Upper or UnitUpper: rows [0, col+1)
                     return CR0{static_index_t<0>{},
@@ -333,6 +378,7 @@ public:
         }
     }
 
+public:
     /// @brief Backward-compatible wrapper; delegates to index_set.
     template <rank_type D>
         requires(D < 2)
@@ -367,12 +413,8 @@ public:
                     TriangularView> &&
                 zipper::utils::decomposition::detail::StaticallyCompatibleRhs<
                     TriangularView, BDerived>
-    auto solve(const BDerived &b) const
-        -> std::expected<
-            zipper::Vector<typename BDerived::value_type,
-                           BDerived::extents_type::static_extent(0)>,
-            zipper::utils::solver::SolverError> {
-        return zipper::utils::solver::triangular_solve(*this, b);
+    auto solve(const BDerived &b) const {
+        return zipper::solve(*this, b);
     }
 };
 
@@ -397,15 +439,16 @@ public:
 ///
 /// @tparam Mode  The triangular mode (compile-time NTTP).
 /// @param  expr  The matrix expression (or wrapper) to view.
-/// @return A TriangularView expression wrapping the underlying expression
-///         by const reference.
+/// @return A read-only view borrowing lvalues and retaining temporary expressions.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Overload 1: accepts a raw expression directly.
 template <TriangularMode Mode,
           zipper::concepts::QualifiedExpression ExpressionType>
-auto triangular_view(const ExpressionType &expr) {
-    return unary::TriangularView<Mode, const ExpressionType &>(expr);
+auto triangular_view(ExpressionType &&expr) {
+    using child = zipper::detail::member_child_storage_t<
+        ExpressionType, std::remove_reference_t<ExpressionType>>;
+    return unary::TriangularView<Mode, child>(std::forward<ExpressionType>(expr));
 }
 
 /// Overload 2: accepts a ZipperBase-derived wrapper (Matrix, MatrixBase, etc.)
@@ -414,11 +457,14 @@ template <TriangularMode Mode, typename ZipperType>
     requires(!zipper::concepts::QualifiedExpression<ZipperType> &&
              zipper::concepts::QualifiedExpression<
                  decltype(std::declval<const ZipperType &>().expression())>)
-auto triangular_view(const ZipperType &wrapper) {
-    using expr_type =
-        std::remove_reference_t<decltype(wrapper.expression())>;
-    return unary::TriangularView<Mode, const expr_type &>(
-        wrapper.expression());
+auto triangular_view(ZipperType &&wrapper) {
+    if constexpr (requires { typename std::remove_cvref_t<ZipperType>::raw_expression_type; }) {
+        using child = zipper::detail::member_child_storage_t<ZipperType,
+            typename std::remove_cvref_t<ZipperType>::raw_expression_type>;
+        return unary::TriangularView<Mode, child>(std::forward<ZipperType>(wrapper).expression());
+    } else {
+        return triangular_view<Mode>(std::forward<ZipperType>(wrapper).expression());
+    }
 }
 
 } // namespace zipper::expression

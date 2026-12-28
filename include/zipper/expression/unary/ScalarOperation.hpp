@@ -59,7 +59,10 @@ struct detail::ExpressionTraits<
     /// `s * X`, `X * s`, `X / s` of an accumulable X (e.g. a matrix product)
     /// accumulate too, with the scale folded into alpha.
     constexpr static bool is_linear_scaling =
-        unary::detail::is_linear_scaling_v<Operation, ScalarOnRight>;
+        unary::detail::is_linear_scaling_v<Operation, ScalarOnRight> &&
+        std::is_same_v<value_type, typename ChildTraits::value_type> &&
+        // Integer division cannot be folded into a reciprocal multiplier.
+        !(std::is_integral_v<value_type> && unary::detail::is_op_v<Operation, std::divides>);
     using assign_strategy =
         unary::detail::forwarded_assign_strategy_t<Child, is_linear_scaling>;
 };

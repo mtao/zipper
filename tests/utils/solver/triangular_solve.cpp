@@ -9,9 +9,13 @@
 
 #include <zipper/utils/solver/solve.hpp>
 
+#include <limits>
+
 #include <zipper/Matrix.hpp>
+#include <zipper/CSMatrix.hpp>
 #include <zipper/Vector.hpp>
 #include <zipper/expression/nullary/Identity.hpp>
+#include <zipper/expression/nullary/Unit.hpp>
 #include <zipper/expression/unary/TriangularView.hpp>
 
 #include "catch_include.hpp"
@@ -42,6 +46,11 @@ using RectangularLower = decltype(lower(std::declval<Matrix<double, 2, 3> &>()))
 using OffDiagonal = decltype(std::declval<Dense &>()
                                  .as_triangular<TriangularMode::OffDiagonal>());
 static_assert(Triangular<const Lower &>);
+static_assert(zipper::concepts::Triangular<Lower>);
+static_assert(triangular_traits_t<Lower>::orientation == Triangle::lower);
+static_assert(triangular_traits_t<Lower>::diagonal == Diagonal::stored);
+struct MissingTraversal { static constexpr int sparse_outer_dim = 0; };
+static_assert(!expression::detail::HasSparseSlices<MissingTraversal>);
 static_assert(triangular_traits_t<const Lower &>::mode == TriangularMode::Lower);
 static_assert(!Triangular<Dense>);
 static_assert(!Triangular<OffDiagonal>);
@@ -49,6 +58,22 @@ static_assert(!HasFreeSolve<Dense, Rhs>);
 static_assert(!HasFreeSolve<OffDiagonal, Rhs>);
 static_assert(!HasFreeSolve<RectangularLower, Rhs>);
 static_assert(!HasFreeSolve<Lower, Vector<double, 3>>);
+
+TEST_CASE("triangular_solve_retains_temporaries_and_promotes_scalars", "[triangular_solve]") {
+    const Matrix<double, 1, 1> a{{1.0}}, tiny{{1.e-20}};
+    const auto view = triangular_view<TriangularMode::Lower>(a + a);
+    const Vector<int, 1> b{1};
+    const auto mixed = view.solve(b);
+    REQUIRE(mixed);
+    CHECK((*mixed)(0ul) == 0.5);
+    const Matrix<int, 1, 1> integer{{2}};
+    const auto fractional = lower(integer).solve(b);
+    REQUIRE(fractional);
+    CHECK((*fractional)(0ul) == 0.5);
+    const auto scaled = zipper::solve(lower(tiny), Vector<double, 1>{1.e-20});
+    REQUIRE(scaled);
+    CHECK((*scaled)(0ul) == 1.0);
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Lower triangular solve (forward substitution)
@@ -371,4 +396,148 @@ TEST_CASE("triangular_solve_gauss_seidel_sweeps", "[triangular_solve]") {
     REQUIRE(backward);
     CHECK((*backward)(0ul) == Catch::Approx(5.0 / 3.0));
     CHECK((*backward)(1ul) == Catch::Approx(1.5));
+}
+
+template <typename Child>
+struct CountingCompressed;
+
+template <typename Child>
+struct zipper::expression::detail::ExpressionTraits<CountingCompressed<Child>>
+    : zipper::expression::detail::ExpressionTraits<Child> {};
+
+template <typename Child>
+struct CountingCompressed : zipper::expression::ExpressionBase<CountingCompressed<Child>> {
+    static constexpr auto sparse_outer_dim = Child::sparse_outer_dim;
+
+    explicit CountingCompressed(const Child &child) : child(child) {}
+
+    auto extents() const { return child.extents(); }
+    auto extent(index_type i) const { return child.extent(i); }
+    auto coeff(index_type row, index_type col) const -> double {
+        ++probes;
+        return child.coeff(row, col);
+    }
+
+    template <rank_type D>
+    auto index_set(index_type outer) const {
+        ++support_queries;
+        return child.template index_set<D>(outer);
+    }
+
+    void visit_sparse_slice(index_type outer, auto &&visit) const {
+        child.visit_sparse_slice(outer, [&](index_type inner, const auto &value) {
+            ++visits;
+            visit(inner, value);
+        });
+    }
+
+    const Child &child;
+    mutable index_type probes = 0;
+    mutable index_type visits = 0;
+    mutable index_type support_queries = 0;
+};
+
+TEMPLATE_TEST_CASE("sparse_triangular_shift_and_diagonal_support", "[triangular_solve][sparse]",
+                   storage::layout_right, storage::layout_left) {
+    const Matrix<double, 3, 3> dense{{4.0, 1.0, 0.0}, {2.0, 0.0, 3.0},
+                                     {0.0, 4.0, 5.0}};
+    const CSMatrix<double, 3, 3, TestType> sparse(dense);
+    const MatrixBase I = nullary::Identity<double, 3, 3>{};
+    const Vector<double, 3> b{8.0, 9.0, 10.0}, old{1.0, 2.0, 3.0};
+    const auto shifted = sparse.as_const_span() - I;
+    const auto dense_shifted = dense - I;
+
+    const auto forward = solve(lower(shifted), b - strictly_upper(shifted) * old);
+    const auto backward = solve(upper(shifted), b - strictly_lower(shifted) * old);
+    const auto dense_backward = solve(upper(dense_shifted),
+                                      b - strictly_lower(dense_shifted) * old);
+    REQUIRE(forward);
+    REQUIRE(backward);
+    REQUIRE(dense_backward);
+    // These differ from Jacobi: rows 1 and 2 use the just-updated values.
+    CHECK((*forward)(0ul) == Catch::Approx(2.0));
+    CHECK((*forward)(1ul) == Catch::Approx(4.0));
+    CHECK((*forward)(2ul) == Catch::Approx(-1.5));
+    CHECK((*backward - *dense_backward).norm() == Catch::Approx(0.0).margin(1e-12));
+
+    const auto unshifted = lower(sparse);
+    const auto shifted_lower = lower(shifted);
+    const auto strict = strictly_lower(shifted);
+    const auto unit = sparse.template as_triangular<TriangularMode::UnitLower>();
+    CHECK_FALSE(unshifted.expression().template index_set<1>(1).contains(1));
+    CHECK(shifted_lower.expression().template index_set<1>(1).contains(1));
+    CHECK(unit.expression().template index_set<1>(1).contains(1));
+    CHECK_FALSE(strict.expression().template index_set<1>(1).contains(1));
+    CHECK_FALSE(strict.expression().template index_set<1>(2).contains(0));
+    const auto singular = triangular_solve(unshifted, b);
+    REQUIRE_FALSE(singular);
+    CHECK(singular.error().kind == utils::solver::SolverError::Kind::breakdown);
+
+    const auto unit_result = triangular_solve(unit, b);
+    const auto dense_unit = triangular_solve(
+        dense.as_triangular<TriangularMode::UnitLower>(), b);
+    REQUIRE(unit_result);
+    REQUIRE(dense_unit);
+    CHECK((*unit_result == *dense_unit));
+}
+
+TEMPLATE_TEST_CASE("sparse_triangular_sweep_visits_stored_entries", "[triangular_solve][sparse]",
+                   storage::layout_right, storage::layout_left) {
+    constexpr index_type n = 256;
+    COOMatrix<double, dynamic_extent, dynamic_extent> coo(n, n);
+    for (index_type i = 0; i < n; ++i) {
+        coo.emplace(i, i) = 4.0;
+        if (i + 1 < n) {
+            coo.emplace(i, i + 1) = -1.0;
+            coo.emplace(i + 1, i) = -1.0;
+        }
+    }
+    coo.compress();
+    const CSMatrix<double, dynamic_extent, dynamic_extent, TestType> compressed(coo);
+    const CountingCompressed counted(compressed.expression());
+    const MatrixBase<const decltype(counted) &> A(counted);
+    const MatrixBase I = nullary::Identity<double, dynamic_extent, dynamic_extent>(n, n);
+    const auto shifted = A - I;
+    VectorX<double> b(n), old(n);
+    b.fill(2.0);
+    old.fill(1.0);
+
+    const auto product = strictly_upper(shifted) * old;
+    const auto check_sweep = [&](const auto &rhs) {
+        const auto result = triangular_solve(lower(shifted), rhs);
+        REQUIRE(result);
+        CHECK((*result)(0ul) == Catch::Approx(1.0));
+        CHECK((*result)(1ul) == Catch::Approx(4.0 / 3.0));
+        CHECK(counted.visits == 2 * (3 * n - 2));
+        CHECK(counted.support_queries == 0);
+        CHECK(counted.probes <= n);
+    };
+    SECTION("direct") { check_sweep(b - product); }
+    SECTION("scaled") { check_sweep(b - 1.0 * product); }
+    SECTION("negated") { check_sweep(b + (-product)); }
+    SECTION("nested") { check_sweep(0.5 * (b - product) * 2.0); }
+}
+
+TEMPLATE_TEST_CASE("sparse_triangular_aliased_accumulation", "[triangular_solve][sparse]",
+                   storage::layout_right, storage::layout_left) {
+    const Matrix<double, 2, 2> dense{{2.0, 0.0}, {3.0, 4.0}};
+    const CSMatrix<double, 2, 2, TestType> sparse(dense);
+    Vector<double, 2> x{1.0, 2.0};
+    x = x - 0.5 * (lower(sparse) * x);
+    CHECK(x(0ul) == 0.0);
+    CHECK(x(1ul) == -3.5);
+    x += lower(sparse) * x;
+    CHECK(x(1ul) == -17.5);
+}
+
+TEMPLATE_TEST_CASE("sparse_triangular_matvec_respects_rhs_support", "[triangular_solve][sparse]",
+                   storage::layout_right, storage::layout_left) {
+    const double inf = std::numeric_limits<double>::infinity();
+    const Matrix<double, 3, 3> dense{{4.0, 2.0, inf}, {0.0, 4.0, 0.0}, {0.0, 0.0, 4.0}};
+    const CSMatrix<double, 3, 3, TestType> sparse(dense);
+    const VectorBase rhs = nullary::Unit<double, 3, index_type>{1ul};
+    const Vector<float, 3> result(strictly_upper(sparse) * rhs);
+    CHECK(result(0ul) == 2.0f);
+    CHECK(result(1ul) == 0.0f);
+    CHECK(result(2ul) == 0.0f);
 }

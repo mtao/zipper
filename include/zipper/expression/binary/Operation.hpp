@@ -5,6 +5,7 @@
 
 #include "BinaryExpressionBase.hpp"
 #include "detail/CoeffWiseTraits.hpp"
+#include "detail/AccumulateSum.hpp"
 #include "zipper/concepts/Expression.hpp"
 #include "zipper/utils/extents/extents_formatter.hpp"
 
@@ -43,6 +44,7 @@ struct detail::ExpressionTraits<binary::Operation<A, B, Op>>
   using value_type = decltype(std::declval<Op>()(
       std::declval<typename _Detail::ATraits::value_type>(),
       std::declval<typename _Detail::BTraits::value_type>()));
+  using assign_strategy = binary::detail::sum_strategy_t<A, B, Op>;
 };
 
 namespace binary {
@@ -120,6 +122,20 @@ public:
       auto owned_b = rhs().make_owned();
       return Operation<decltype(owned_a), decltype(owned_b), Op>(
           std::move(owned_a), std::move(owned_b), m_op);
+  }
+
+  template <typename To, typename Alpha, typename Beta>
+  void accumulate_to(To &to, Alpha alpha, Beta beta) const
+    requires expression::detail::HasAccumulateStrategy<self_type>
+  {
+    detail::accumulate_sum<Op>(*this, to, alpha, beta);
+  }
+
+  template <typename To>
+  void assign_to(To &to) const
+    requires expression::detail::HasAccumulateStrategy<self_type>
+  {
+    accumulate_to(to, zipper::cw<1>, zipper::cw<0>);
   }
 
 private:

@@ -7,6 +7,7 @@
 #include "zipper/detail/extents/swizzle_extents.hpp"
 #include "zipper/expression/detail/AssignHelper.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
 #include "zipper/storage/layout_permuted.hpp"
 #include "zipper/triangular_traits.hpp"
 
@@ -26,11 +27,7 @@ namespace zipper {
 template <concepts::QualifiedRankedExpression<2> E>
     requires Triangular<E>
 struct triangular_traits<expression::unary::Swizzle<E, 1, 0>> {
-    // Toggle the two orientation bits; keep the diagonal bits.
-    static constexpr auto mode = static_cast<expression::TriangularMode>(
-        static_cast<unsigned>(triangular_traits_t<E>::mode) ^
-        static_cast<unsigned>(expression::TriangularMode::Lower |
-                              expression::TriangularMode::Upper));
+    static constexpr auto mode = triangular_traits_t<E>::transposed_mode;
 };
 
 } // namespace zipper
@@ -124,6 +121,18 @@ namespace unary {
         using swizzler_type = typename detail_type::swizzler_type;
         using Base = UnaryExpressionBase<self_type, QualifiedExprType>;
         using Base::expression;
+
+        static constexpr bool transposes_sparse_slices =
+            std::is_same_v<std::index_sequence<Indices...>, std::index_sequence<1, 0>> &&
+            expression::detail::HasSparseSlices<ExprType>;
+        static constexpr auto sparse_outer_dim = transposes_sparse_slices
+            ? 1 - expression::detail::sparse_outer_dim_v<ExprType> : dynamic_extent;
+
+        void visit_sparse_slice(index_type outer, auto &&visit) const
+            requires transposes_sparse_slices
+        {
+            expression().visit_sparse_slice(outer, visit);
+        }
         constexpr static rank_type internal_rank =
             ExprType::extents_type::rank();
         constexpr static std::array<rank_type, internal_rank>

@@ -44,8 +44,23 @@
 
 #include <format>
 #include "zipper/utils/extents/extents_formatter.hpp"
+#include "detail/AccumulateSum.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
 
 namespace zipper::expression {
+
+namespace nullary {
+template <typename T, index_type... Indices>
+class Identity;
+}
+
+namespace detail {
+template <typename E>
+inline constexpr bool is_matrix_identity_v = false;
+
+template <typename T, index_type R, index_type C>
+inline constexpr bool is_matrix_identity_v<nullary::Identity<T, R, C>> = true;
+}
 
 namespace binary {
 template <zipper::concepts::QualifiedExpression A,
@@ -84,6 +99,8 @@ struct detail::ExpressionTraits<binary::ZeroAwareOperation<A, B, Op>>
 
     /// The result expression always tracks structural zeros.
     constexpr static bool has_index_set = true;
+
+    using assign_strategy = binary::detail::sum_strategy_t<A, B, Op>;
 };
 
 // ─── ZeroAwareOperation class ────────────────────────────────────────────────
@@ -133,6 +150,52 @@ class ZeroAwareOperation
 
     using Base::lhs;
     using Base::rhs;
+
+    // Adding/subtracting an identity changes only the compressed diagonal.
+    using lhs_value_type = typename detail_type::ATraits::value_type;
+    static constexpr bool has_sparse_shift =
+        _za_nz::HasSparseSlices<A> &&
+        _za_nz::is_matrix_identity_v<std::remove_cvref_t<B>> &&
+        (std::is_same_v<Op, std::plus<lhs_value_type>> ||
+         std::is_same_v<Op, std::minus<lhs_value_type>>);
+    static constexpr auto sparse_outer_dim = has_sparse_shift
+        ? _za_nz::sparse_outer_dim_v<A> : dynamic_extent;
+
+    void visit_sparse_slice(index_type outer, auto &&visit) const
+        requires has_sparse_shift
+    {
+        using rhs_value_type = typename detail_type::BTraits::value_type;
+        bool add_diagonal = outer < extent(1 - sparse_outer_dim);
+        lhs().visit_sparse_slice(outer, [&](index_type inner, const auto &value) {
+            if (add_diagonal && inner > outer) {
+                visit(outer, get_value(lhs_value_type{}, rhs_value_type{1}));
+                add_diagonal = false;
+            }
+            if (inner == outer) {
+                visit(inner, get_value(value, rhs_value_type{1}));
+                add_diagonal = false;
+            } else {
+                visit(inner, get_value(value, rhs_value_type{}));
+            }
+        });
+        if (add_diagonal) {
+            visit(outer, get_value(lhs_value_type{}, rhs_value_type{1}));
+        }
+    }
+
+    template <typename To, typename Alpha, typename Beta>
+    void accumulate_to(To &to, Alpha alpha, Beta beta) const
+        requires expression::detail::HasAccumulateStrategy<self_type>
+    {
+        detail::accumulate_sum<Op>(*this, to, alpha, beta);
+    }
+
+    template <typename To>
+    void assign_to(To &to) const
+        requires expression::detail::HasAccumulateStrategy<self_type>
+    {
+        accumulate_to(to, zipper::cw<1>, zipper::cw<0>);
+    }
 
     // ── Construction ─────────────────────────────────────────────────────
 
@@ -198,8 +261,15 @@ class ZeroAwareOperation
         requires(extents_type::rank() == 2)
     {
         auto lhs_range = get_child_range<D>(lhs(), other_idx);
-        auto rhs_range = get_child_range<D>(rhs(), other_idx);
-        return _za_nz::range_union(lhs_range, rhs_range);
+        if constexpr (has_sparse_shift ||
+                      (_za_nz::IsSparseIndexSet<decltype(lhs_range)> &&
+                       _za_nz::is_matrix_identity_v<std::remove_cvref_t<B>>)) {
+            // Identity has no diagonal entry on the long side of a rectangle.
+            return _za_nz::with_index(lhs_range, other_idx, extent(D));
+        } else {
+            auto rhs_range = get_child_range<D>(rhs(), other_idx);
+            return _za_nz::range_union(lhs_range, rhs_range);
+        }
     }
 
     /// Rank-1 (vectors): nonzero segment (no arguments).

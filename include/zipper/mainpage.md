@@ -101,9 +101,9 @@ auto Ainv = inverse(A);
 ```
 
 Triangular solves select forward or back substitution from the input's
-compile-time structure. `zipper::Triangular<T>` identifies a lower or upper
-triangle, and `zipper::triangular_traits_t<T>::mode` describes its orientation
-and diagonal (stored, unit, or zero). Plain dense matrices and off-diagonal
+compile-time structure. `zipper::concepts::Triangular<T>` identifies a lower or
+upper triangle. `zipper::triangular_traits_t<T>` exposes `orientation` and
+`diagonal` (stored, unit, or zero) alongside `mode`. Plain dense matrices and off-diagonal
 views are unclassified by the concept. Strictly triangular inputs return a
 singularity error if used as the coefficient matrix of a solve.
 
@@ -116,7 +116,6 @@ triangle to form the right-hand side. A shifted system `A - I` can stay lazy:
 #include <zipper/utils/solver/solve.hpp>
 
 using namespace zipper;
-using zipper::utils::solver::solve;
 using zipper::utils::solver::triangular_solve;
 
 const Matrix<double, 2, 2> A{{4.0, 2.0}, {3.0, 5.0}};
@@ -135,7 +134,22 @@ auto backward = solve(upper(shifted), b - strictly_lower(shifted) * x_old);
 
 Each call returns `std::expected<Vector<...>, SolverError>`. Check the result
 before using it as the next iterate. The member form `lower(A).solve(rhs)`
-uses the same substitution implementation.
+uses the same substitution implementation as `zipper::solve`. Substitution
+uses the common scalar type of the matrix and right-hand side, promoting an
+integral common type to `double`. An exactly zero pivot signals breakdown;
+the solver does not estimate numerical rank or conditioning.
+
+The same sweep works with CSR or CSC matrices and their spans. When the input
+has compressed traversal, triangular substitution and whole-vector matvec
+evaluation traverse stored entries in row order for CSR or column order for
+CSC. With dense vectors, each sweep takes O(n + nnz) work without materializing
+a dense matrix. Sums, differences, negation and same-type floating-point
+scaling preserve this traversal, including `b - omega * (strictly_upper(A) * x_old)`.
+A lazy `A - I` keeps compressed traversal: a missing stored
+diagonal contributes `-1`, a unit view supplies `1` and a strict view excludes
+the diagonal. Individual coefficient queries and matrix expressions without
+compressed traversal use the general coefficient-based evaluation path;
+their cost depends on the expression and storage layout.
 
 ## Architecture
 
@@ -189,7 +203,7 @@ Participating expressions:
 
 | Problem type | Recommended solver |
 | -------------- | -------------------- |
-| Triangular system | `triangular_solve` (direct, O(n^2)) |
+| Triangular system | `triangular_solve` (dense O(n²), CSR/CSC O(n + nnz)) |
 | Symmetric positive definite | `conjugate_gradient` |
 | Diagonally dominant | `gauss_seidel` |
 | General non-symmetric | `gmres` or `bicgstab` |

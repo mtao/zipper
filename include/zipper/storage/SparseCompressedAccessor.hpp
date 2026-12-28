@@ -84,6 +84,7 @@ class SparseCompressedAccessor
     // dim. For rank-1: defaulted to 0, but never meaningfully used.
     constexpr static rank_type outer_dim = is_csr ? 0 : (rank() >= 2 ? 1 : 0);
     constexpr static rank_type inner_dim = is_csr ? (rank() >= 2 ? 1 : 0) : 0;
+    constexpr static auto sparse_outer_dim = rank() == 2 ? outer_dim : dynamic_extent;
 
     using extents_type::extent;
     using ParentType::size;
@@ -178,6 +179,16 @@ class SparseCompressedAccessor
         requires(!std::is_const_v<ValueType>)
     {
         return m_data;
+    }
+
+    /// Visit stored indices and values for one CSR row or CSC column.
+    void visit_sparse_slice(index_type outer, auto &&visit) const
+        requires(rank() == 2)
+    {
+        if (outer >= m_data.outer_size()) { return; }
+        for (auto p = m_data.m_indptr[outer]; p < m_data.m_indptr[outer + 1]; ++p) {
+            visit(m_data.m_indices[p], m_data.m_values[p]);
+        }
     }
 
     /// Clear all stored entries, resetting to an empty compressed container.

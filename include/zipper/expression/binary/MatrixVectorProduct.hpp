@@ -50,11 +50,13 @@
 ///      whose index_set restricts the dot product loop.
 
 #include "BinaryExpressionBase.hpp"
+#include "detail/AccumulateSum.hpp"
 #include <cassert>
 #include "zipper/concepts/Expression.hpp"
 #include "zipper/detail/assert.hpp"
 #include "zipper/expression/detail/ExpressionTraits.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
 
 namespace zipper::expression {
 namespace binary {
@@ -85,6 +87,8 @@ struct detail::ExpressionTraits<binary::MatrixVectorProduct<A, B>>
 
     /// Matrix-vector product produces a rank-1 result — no layout preference.
     using preferred_layout = zipper::detail::NoLayoutPreference;
+    using assign_strategy = std::conditional_t<detail::HasSparseSlices<A>,
+        detail::AccumulateAssignStrategy, detail::DefaultAssignStrategy>;
 };
 
 namespace binary {
@@ -123,6 +127,28 @@ class MatrixVectorProduct
     constexpr auto extents() const -> extents_type {
         return extents_traits::make_extents_from(*this);
     }
+
+    /// Evaluate the whole vector in compressed storage order. Assignment
+    /// handles aliasing before reaching this evaluator.
+    template <typename To>
+        requires expression::detail::HasSparseSlices<A>
+    void assign_to(To &to) const {
+        accumulate_to(to, zipper::cw<1>, zipper::cw<0>);
+    }
+
+    template <typename To, typename Alpha, typename Beta>
+        requires expression::detail::HasSparseSlices<A>
+    void accumulate_to(To &to, Alpha alpha, Beta beta) const {
+        auto &&right = detail::prepare_operand(rhs());
+        if constexpr (expression::detail::HasIndexSet<std::remove_cvref_t<B>>) {
+            // Preserve the coefficient path's rule of skipping implicit
+            // zeros, including when a stored matrix coefficient is nonfinite.
+            assign_sparse_product(to, right, alpha, beta, rhs().template index_set<0>());
+        } else {
+            assign_sparse_product(to, right, alpha, beta, expression::detail::FullRange{lhs().extent(1)});
+        }
+    }
+
     value_type coeff(index_type a) const {
         std::remove_const_t<value_type> v = 0;
         using zipper::expression::detail::HasIndexSet;
@@ -192,6 +218,51 @@ class MatrixVectorProduct
             std::move(owned_a), std::move(owned_b));
     }
 
+private:
+    void assign_sparse_product(auto &to, const auto &right, auto alpha, auto beta,
+                               const auto &support) const {
+        using scalar = std::remove_cv_t<value_type>;
+        if constexpr (expression::detail::sparse_outer_dim_v<A> == 0) {
+            for (index_type row = 0; row < extent(0); ++row) {
+                scalar sum{};
+                lhs().visit_sparse_slice(row, [&](index_type col, const auto &value) {
+                    if (support.contains(col)) { sum += value * right(col); }
+                });
+                detail::combine<scalar>(to(row), sum, alpha, beta);
+            }
+        } else if constexpr (std::is_same_v<typename std::remove_reference_t<decltype(to)>::value_type,
+                                            scalar>) {
+            if constexpr (!zipper::concepts::StaticScalarOf<decltype(beta), 1>) {
+                for (index_type row = 0; row < extent(0); ++row) {
+                    if constexpr (zipper::concepts::StaticScalarOf<decltype(beta), 0>) {
+                        to(row) = scalar{};
+                    } else {
+                        to(row) = static_cast<scalar>(beta) * to(row);
+                    }
+                }
+            }
+            const auto scatter_column = [&](index_type col) {
+                const auto x = right(col);
+                lhs().visit_sparse_slice(col, [&](index_type row, const auto &value) {
+                    to(row) = to(row) + static_cast<scalar>(alpha) * (value * x);
+                });
+            };
+            if constexpr (expression::detail::HasForEach<decltype(support)>) {
+                support.for_each(scatter_column);
+            } else {
+                for (auto col : support) { scatter_column(col); }
+            }
+        } else {
+            // Convert once per result coefficient, after summing in the
+            // expression's scalar type (as in coeff()).
+            nullary::MDArray<scalar, extents_type, zipper::default_layout_policy>
+                buffer(zipper::uninitialized, extents());
+            assign_sparse_product(buffer, right, zipper::cw<1>, zipper::cw<0>, support);
+            for (index_type row = 0; row < extent(0); ++row) {
+                detail::combine<scalar>(to(row), buffer(row), alpha, beta);
+            }
+        }
+    }
 };
 
 template <zipper::concepts::RankedExpression<2> A,

@@ -349,6 +349,22 @@ struct DynamicSparseIndexSet {
     }
 };
 
+/// Insert one index into sorted support without widening gaps.
+template <typename Range>
+auto with_index(const Range &range, index_type idx, index_type extent)
+    -> DynamicSparseIndexSet {
+    DynamicSparseIndexSet result;
+    result.indices.reserve(range.size());
+    for (auto i : range) { result.indices.push_back(i); }
+    if (idx < extent) {
+        const auto at = std::ranges::lower_bound(result.indices, idx);
+        if (at == result.indices.end() || *at != idx) {
+            result.indices.insert(at, idx);
+        }
+    }
+    return result;
+}
+
 /// Deferred definition (DynamicSparseIndexSet must be complete).
 inline auto SpanSparseIndexSet::to_owned() const -> DynamicSparseIndexSet {
     return {std::vector<index_type>(indices.begin(), indices.end())};
