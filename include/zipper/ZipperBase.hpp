@@ -20,6 +20,7 @@
 #include "expression/unary/Lift.hpp"
 #include "expression/unary/Repeat.hpp"
 #include "expression/unary/Slice.hpp"
+#include "expression/unary/SparseDefault.hpp"
 #include "expression/unary/Swizzle.hpp"
 #include "expression/unary/UnsafeRef.hpp"
 #include "expression/unary/concepts/ScalarOperation.hpp"
@@ -400,6 +401,25 @@ class ZipperBase
     }
     auto ref() && = delete; // rvalue ref() is nonsensical — no lvalue to bind
     auto ref() const && = delete;
+
+    /// Override missing entries without changing storage or explicit zeros.
+    /// The view borrows lvalues and owns temporaries. Its default is mutable:
+    ///   auto view = matrix.with_default(-1.); view.default_value() = 2.;
+    /// Plain sparse objects retain their compile-time zero and sparse dispatch.
+    template <typename Self>
+        requires requires { expression_type::default_value(); }
+    auto with_default(this Self &&self, value_type fallback) {
+        using child_t = detail::member_child_storage_t<Self, raw_expression_type>;
+        using V = expression::unary::SparseDefault<child_t>;
+        return DerivedT<V>(std::in_place, std::forward<Self>(self).expression(),
+                           std::move(fallback));
+    }
+
+    auto default_value(this auto &self) -> decltype(auto)
+        requires requires { self.expression().default_value(); }
+    {
+        return self.expression().default_value();
+    }
 
     template <typename OpType, typename Self>
         requires(

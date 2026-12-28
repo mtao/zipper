@@ -2,12 +2,14 @@
 #define ZIPPER_ARRAYBASE_HXX
 
 #include "ArrayBase.hpp"
+#include <algorithm>
 #include "expression/nullary/MDSpan.hpp"
 #include "expression/unary/detail/operation_implementations.hpp"
 #include "zipper/detail/declare_operations.hpp"
 #include "zipper/expression/binary/ArithmeticExpressions.hpp"
 #include "zipper/expression/binary/ZeroAwareOperation.hpp"
 #include "zipper/expression/unary/ScalarArithmetic.hpp"
+#include "zipper/static_scalar.hpp"
 
 namespace zipper {
 
@@ -56,13 +58,48 @@ BINARY_DECLARATION(ArrayBase, Max, max)
 SCALAR_BINARY_DECLARATION(ArrayBase, Min, min)
 SCALAR_BINARY_DECLARATION(ArrayBase, Max, max)
 
+/// Compile-time bounds keep the expression sparse when zero maps to zero
+/// after promotion. Preserve operand order for ties and unordered values.
+template <concepts::StaticScalar Bound, concepts::Array Expr>
+auto max(Bound, Expr &&a) {
+    return std::forward<Expr>(a).unary_expr([](const auto &value) {
+        using T = std::common_type_t<typename Bound::value_type, decltype(value)>;
+        return std::max<T>(Bound::value, value);
+    });
+}
+
+template <concepts::Array Expr, concepts::StaticScalar Bound>
+auto max(Expr &&a, Bound) {
+    return std::forward<Expr>(a).unary_expr([](const auto &value) {
+        using T = std::common_type_t<decltype(value), typename Bound::value_type>;
+        return std::max<T>(value, Bound::value);
+    });
+}
+
+template <concepts::StaticScalar Bound, concepts::Array Expr>
+auto min(Bound, Expr &&a) {
+    return std::forward<Expr>(a).unary_expr([](const auto &value) {
+        using T = std::common_type_t<typename Bound::value_type, decltype(value)>;
+        return std::min<T>(Bound::value, value);
+    });
+}
+
+template <concepts::Array Expr, concepts::StaticScalar Bound>
+auto min(Expr &&a, Bound) {
+    return std::forward<Expr>(a).unary_expr([](const auto &value) {
+        using T = std::common_type_t<decltype(value), typename Bound::value_type>;
+        return std::min<T>(value, Bound::value);
+    });
+}
+
 /// Element-wise clamp of `a` to [low, high]; each bound is an array or a
 /// scalar.
-template <concepts::Array ExprType,
-          concepts::ArrayOrScalar Low,
-          concepts::ArrayOrScalar High>
-auto clamp(ExprType &&a, const Low &low, const High &high) {
-    return min(max(std::forward<ExprType>(a), low), high);
+template <concepts::Array ExprType, typename Low, typename High>
+    requires (concepts::ArrayOrScalar<Low> || concepts::StaticScalar<Low>)
+          && (concepts::ArrayOrScalar<High> || concepts::StaticScalar<High>)
+auto clamp(ExprType &&a, Low &&low, High &&high) {
+    return min(max(std::forward<ExprType>(a), std::forward<Low>(low)),
+               std::forward<High>(high));
 }
 
 // Element-wise three-way comparison: produces an array of ordering values

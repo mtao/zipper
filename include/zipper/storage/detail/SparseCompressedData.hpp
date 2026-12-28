@@ -117,7 +117,7 @@ struct SparseCompressedData<T, 0, StoragePolicy> {
   }
 
   // ── Element access ──────────────────────────────────────────────────
-  auto __attribute__((pure)) coeff_(size_t start, size_t size,
+  auto __attribute__((pure)) coeff_(const value_type &fallback, size_t start, size_t size,
                                     index_type index) const -> value_type {
     auto begin = m_indices.begin() + start;
     auto end = begin + size;
@@ -126,11 +126,15 @@ struct SparseCompressedData<T, 0, StoragePolicy> {
       auto pos = static_cast<size_t>(it - m_indices.begin());
       return m_values[pos];
     }
-    return value_type(0);
+    return fallback;
+  }
+
+  auto coeff_or(const value_type &fallback, index_type index) const -> value_type {
+    return coeff_(fallback, 0, m_indices.size(), index);
   }
 
   auto __attribute__((pure)) coeff(index_type index) const -> value_type {
-    return coeff_(0, m_indices.size(), index);
+    return coeff_or(value_type(0), index);
   }
 
   auto coeff_ref_(size_t start, size_t size, index_type index)
@@ -266,21 +270,25 @@ struct SparseCompressedData
   // ── Element access ──────────────────────────────────────────────────
   template <zipper::concepts::IndexPack... Leftover>
     requires(sizeof...(Leftover) == N)
-  auto __attribute__((pure)) coeff_(size_t /*start*/, size_t /*size*/,
+  auto __attribute__((pure)) coeff_(const value_type &fallback, size_t /*start*/, size_t /*size*/,
                                     index_type index,
                                     Leftover... leftover) const -> value_type {
-    if (m_indptr.empty()) {
-      return value_type(0);
-    }
-    if (index >= m_indptr.size() - 1) {
-      return value_type(0);
+    if (m_indptr.empty() || index >= m_indptr.size() - 1) {
+      return fallback;
     }
     auto row_start = m_indptr[index];
     auto row_end = m_indptr[index + 1];
     if (row_start == row_end) {
-      return value_type(0);
+      return fallback;
     }
-    return Parent::coeff_(row_start, row_end - row_start, leftover...);
+    return Parent::coeff_(fallback, row_start, row_end - row_start, leftover...);
+  }
+
+  template <typename... Leftover>
+    requires(sizeof...(Leftover) == N && zipper::concepts::IndexPack<Leftover...>)
+  auto coeff_or(const value_type &fallback, index_type index,
+                Leftover... leftover) const -> value_type {
+    return coeff_(fallback, 0, 0, index, leftover...);
   }
 
   template <typename... Leftover>
@@ -288,7 +296,7 @@ struct SparseCompressedData
              zipper::concepts::IndexPack<Leftover...>)
   auto __attribute__((pure)) coeff(index_type index,
                                    Leftover... leftover) const -> value_type {
-    return coeff_(0, 0, index, leftover...);
+    return coeff_or(value_type(0), index, leftover...);
   }
 
   template <zipper::concepts::IndexPack... Leftover>

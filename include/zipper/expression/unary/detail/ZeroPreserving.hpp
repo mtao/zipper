@@ -1,7 +1,9 @@
 #if !defined(ZIPPER_EXPRESSION_UNARY_ZEROPRESERVING_HPP)
 #define ZIPPER_EXPRESSION_UNARY_ZEROPRESERVING_HPP
 
+#include <concepts>
 #include <functional>
+#include <type_traits>
 
 /// @file ZeroPreserving.hpp
 /// @brief Traits and concepts for marking unary/scalar ops that preserve zeros.
@@ -34,6 +36,21 @@ struct is_zero_preserving_unary_op<std::negate<T>> : std::true_type {};
 
 template <typename Op>
 concept ZeroPreservingUnaryOp = is_zero_preserving_unary_op<Op>::value;
+
+/// Probe the same const lvalues as get_value. As with other lazy operations,
+/// the callback must be pure and agree at compile time and runtime.
+template <typename Op, typename Input, typename Output>
+consteval auto maps_zero_to_zero(const Op &op, const Input &zero) -> bool {
+    return op(zero) == Output{};
+}
+
+template <typename Op, typename Input, typename Output>
+concept PreservesUnaryZero = ZeroPreservingUnaryOp<Op> ||
+    (std::is_empty_v<Op> && std::is_arithmetic_v<Input> &&
+     std::is_arithmetic_v<Output> && requires {
+         requires std::same_as<std::bool_constant<
+             maps_zero_to_zero<Op, Input, Output>(Op{}, Input{})>, std::true_type>;
+     });
 
 // ─────────────────────────────────────────────────────────────────────────────
 /// @brief Trait to mark binary scalar functors that preserve zero when

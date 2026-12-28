@@ -460,6 +460,33 @@ entries) and provide `index_set<D>()` for zero-aware expression optimizations
 
 Sparse vectors are also available: `COOVector<T, N>` and `CSVector<T, N>`.
 
+### Missing entries and bounds
+
+Plain sparse matrices and vectors have a fixed zero default, with no per-object
+storage for it. Use `with_default` for a lazy view with a runtime default:
+
+```cpp
+auto scores = B.with_default(-1.0);
+scores.default_value() = 2.0;  // changes only this view
+zipper::Vector<double, 3> x{1., 2., 3.};
+auto y = (scores * x).eval();  // includes the missing entries
+```
+
+The default applies to every missing coordinate, including entire empty rows.
+An explicitly stored zero still reads as zero. A view borrows an lvalue and
+owns a temporary. Changing its default leaves the source and its stored entries
+alone. `scores.eval()` produces a dense result. CSR and CSC matrix-vector
+products stream the stored entries and fill gaps in order. A runtime zero
+skips gaps after one check per slice; a nonzero default visits the full shape.
+
+For element-wise bounds, `zipper::max(0.0, as_array(B))` accepts a runtime
+scalar and uses the same gap handling in compressed products. Use
+`zipper::max(zipper::cw<0>, as_array(B))` or
+`zipper::clamp(as_array(B), zipper::cw<0>, zipper::cw<5>)` to preserve
+compressed traversal when the bounds map zero to zero. Pure, stateless unary
+callbacks that evaluate to zero at compile time for a zero input can preserve
+this traversal too; their runtime behavior must agree.
+
 ## Transforms
 
 The `zipper::transform` namespace provides geometric transform types and

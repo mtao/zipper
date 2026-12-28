@@ -7,6 +7,8 @@
 #include "detail/ZeroPreserving.hpp"
 #include "zipper/static_scalar.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
+#include "zipper/expression/binary/detail/minmax.hpp"
 
 namespace zipper::expression {
 namespace unary {
@@ -51,10 +53,13 @@ struct detail::ExpressionTraits<
         std::declval<const left_type &>(), std::declval<const right_type &>()))>;
 
     /// Propagate has_index_set when the scalar Op preserves zeros.
-    constexpr static bool has_index_set =
-        ChildTraits::has_index_set
-        && zipper::expression::detail::ZeroPreservingScalarOp<Operation,
-                                                              ScalarOnRight>;
+    static constexpr bool preserves_zero =
+        ZeroPreservingScalarOp<Operation, ScalarOnRight>;
+    static constexpr bool runtime_bound = std::is_arithmetic_v<value_type>
+        && (std::same_as<Operation, binary::detail::min<value_type>>
+            || std::same_as<Operation, binary::detail::max<value_type>>);
+    static constexpr bool has_index_set =
+        ChildTraits::has_index_set && preserves_zero;
 
     /// `s * X`, `X * s`, `X / s` of an accumulable X (e.g. a matrix product)
     /// accumulate too, with the scale folded into alpha.
@@ -77,7 +82,10 @@ namespace unary {
     class ScalarOperation
       : public UnaryExpressionBase<
             ScalarOperation<Child, Operation, Scalar, ScalarOnRight>,
-            Child> {
+            Child>,
+        public expression::detail::TransformSparseSlices<
+            Child, expression::detail::ExpressionTraits<
+                       ScalarOperation<Child, Operation, Scalar, ScalarOnRight>>> {
       public:
         using self_type =
             ScalarOperation<Child, Operation, Scalar, ScalarOnRight>;
@@ -219,7 +227,7 @@ namespace unary {
         }
 
       private:
-        Operation m_op;
+        [[no_unique_address]] Operation m_op;
         Scalar m_scalar;
     };
 

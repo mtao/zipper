@@ -292,14 +292,16 @@ public:
   }
 
 public:
+  static constexpr auto default_value() -> value_type { return value_type(0); }
+
   template <typename... Indices>
   auto coeff(Indices &&...indices) const -> value_type {
+    return coeff_or(default_value(), std::forward<Indices>(indices)...);
+  }
+  template <typename... Indices>
+  auto coeff_or(const value_type &fallback, Indices &&...indices) const -> value_type {
     index_type idx = get_index(std::forward<Indices>(indices)...);
-    if (idx != data_size()) {
-      return m_data.at(idx);
-    } else {
-      return 0;
-    }
+    return idx != data_size() ? m_data.at(idx) : fallback;
   }
   template <typename... Indices>
   auto coeff_ref(Indices &&...indices) -> value_type &

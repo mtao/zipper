@@ -1,7 +1,10 @@
+#include <cmath>
 #include <complex>
+#include <limits>
 
 #include <vector>
 
+#include <zipper/Array.hpp>
 #include <zipper/COOMatrix.hpp>
 #include <zipper/COOVector.hpp>
 #include <zipper/CSMatrix.hpp>
@@ -17,6 +20,148 @@
 #include <zipper/expression/detail/ExpressionTraits.hpp>
 
 #include "catch_include.hpp"
+
+TEST_CASE("sparse_static_bounds_preserve_implicit_zeros",
+          "[sparse][minmax]") {
+    using namespace zipper;
+    auto check = []<typename Layout>() {
+        COOMatrix<double, 3, 3> coo;
+        coo.emplace(0, 0) = 4.;
+        coo.emplace(0, 2) = -2.;
+        coo.emplace(2, 0) = -3.;
+        coo.compress();
+        const CSMatrix<double, 3, 3, Layout> matrix(coo);
+        const auto values = as_array(matrix.template as_triangular<
+            expression::TriangularMode::OffDiagonal>());
+        const auto weights = max(cw<0>, values.unary_expr([](double v) {
+            return -2. * v;
+        })).template cast<float>();
+        const auto negative = max(values, cw<-1>);
+        const auto positive = max(values, cw<1>);
+        const auto bounded = zipper::clamp(-2. * values, cw<0>, cw<5>);
+        const auto ceiling = min(cw<-1>, values);
+        const auto runtime = values.unary_expr([](double value) {
+            volatile double runtime_value = value;
+            return runtime_value;
+        });
+        using expression::detail::HasSparseSlices;
+        static_assert(HasSparseSlices<decltype(weights.expression())>);
+        static_assert(HasSparseSlices<decltype(negative.expression())>);
+        static_assert(HasSparseSlices<decltype(bounded.expression())>);
+        static_assert(!HasSparseSlices<decltype(positive.expression())>);
+        static_assert(!HasSparseSlices<decltype(ceiling.expression())>);
+        static_assert(!HasSparseSlices<decltype(runtime.expression())>);
+        static_assert(HasSparseSlices<decltype(max(values, 0.).expression())>);
+        CHECK(ceiling(1, 1) == -1.);
+        CHECK(positive(1, 1) == 1.);
+        CHECK(negative(0, 2) == -1.);
+        CHECK(weights(1, 1) == 0.f);
+        std::vector<std::pair<index_type, float>> entries;
+        weights.expression().visit_sparse_slice(0, [&](index_type inner, float value) {
+            entries.emplace_back(inner, value);
+        });
+        REQUIRE(entries.size() == 1);
+        CHECK(entries.front().first == 2);
+        constexpr bool csr = std::same_as<Layout, storage::layout_right>;
+        CHECK(entries.front().second == (csr ? 4.f : 6.f));
+
+        const Vector<double, 3> x{2., 3., 4.};
+        const Vector<double, 3> y = as_matrix(bounded) * x;
+        CHECK(y(0) == 16.);
+        CHECK(y(1) == 0.);
+        CHECK(y(2) == 10.);
+        const Vector<double, 3> dense = as_matrix(positive) * x;
+        CHECK(dense(1) == 9.);
+        const auto dynamic = max(values, 1.);
+        const Vector<double, 3> filled = as_matrix(dynamic) * x;
+        CHECK(filled(0) == 9.);
+        CHECK(filled(1) == 9.);
+        CHECK(filled(2) == 9.);
+        const auto lower = max(values, -1.);
+        index_type count = 0;
+        lower.expression().visit_sparse_slice(0, [&](index_type i, double v) {
+            ++count;
+            CHECK(i == 2);
+            CHECK(v == -1.);
+        });
+        CHECK(count == 1);
+    };
+    check.template operator()<storage::layout_right>();
+    check.template operator()<storage::layout_left>();
+}
+
+TEST_CASE("sparse_unary_probe_matches_const_lvalue_evaluation", "[sparse]") {
+    using namespace zipper;
+    struct Overloaded {
+        constexpr auto operator()(double &&) const -> double { return 0.; }
+        constexpr auto operator()(const double &v) const -> double { return v + 1.; }
+    };
+    const CSRMatrix<double, 2, 2> matrix;
+    const auto shifted = matrix.unary_expr(Overloaded{});
+    static_assert(!expression::detail::HasSparseSlices<decltype(shifted.expression())>);
+    CHECK(shifted(1, 1) == 1.);
+}
+
+TEST_CASE("static_max_preserves_argument_order_and_promotes", "[array][minmax]") {
+    using namespace zipper;
+    Array<float, 2> a;
+    a(0) = -0.f;
+    a(1) = std::numeric_limits<float>::quiet_NaN();
+    const auto left = max(cw<0.>, a);
+    const auto right = max(a, cw<0.>);
+    static_assert(std::same_as<typename decltype(left)::value_type, double>);
+    CHECK_FALSE(std::signbit(left(0)));
+    CHECK(std::signbit(right(0)));
+    CHECK(left(1) == 0.);
+    CHECK(std::isnan(right(1)));
+}
+
+TEST_CASE("sparse_runtime_default_distinguishes_stored_zero", "[sparse]") {
+    using namespace zipper;
+    COOMatrix<double, 3, 4> coo;
+    coo.emplace(0, 1) = 7.;
+    coo.emplace(2, 3) = 0.;
+    coo.compress();
+    const auto check = [](const auto &matrix) {
+        auto view = matrix.with_default(-1.);
+        static_assert(expression::detail::HasSparseSlices<decltype(view.expression())>
+                      == expression::detail::HasSparseSlices<decltype(matrix.expression())>);
+        CHECK(matrix.default_value() == 0.);
+        CHECK(view(0, 1) == 7.);
+        CHECK(view(2, 3) == 0.);
+        CHECK(view(1, 2) == -1.);
+        CHECK(view(0, 0) == -1.);
+        const auto shifted = view * 2.;
+        view.default_value() = 3.;
+        CHECK(shifted(1, 2) == 6.);
+        CHECK(matrix(1, 2) == 0.);
+        const Vector<double, 4> x{1., 2., 3., 4.};
+        const Vector<double, 3> y = view * x;
+        CHECK(y(0) == 38.);
+        CHECK(y(1) == 30.);
+        CHECK(y(2) == 18.);
+        const auto dense = view.eval();
+        static_assert(std::same_as<std::remove_cv_t<decltype(dense)>, Matrix<double, 3, 4>>);
+        CHECK(dense(1, 2) == 3.);
+        CHECK(dense(2, 3) == 0.);
+        view.default_value() = 0.;
+        const Vector<double, 3> zero_default = view * x;
+        CHECK(zero_default(0) == 14.);
+        CHECK(zero_default(1) == 0.);
+        CHECK(zero_default(2) == 0.);
+    };
+    check(coo);
+    check(coo.to_csr());
+    check(coo.to_csc());
+
+    COOVector<int, 5> v;
+    v.emplace(2) = 9;
+    v.compress();
+    const auto owned = v.to_cs().with_default(4);
+    CHECK(owned(2) == 9);
+    CHECK(owned(4) == 4);
+    CHECK(as_array(owned).sum() == 25);
+}
 
 TEST_CASE("compressed_assignment_keeps_sparse_alias_snapshot",
           "[sparse][assignment]") {

@@ -8,6 +8,7 @@
 #include "zipper/static_scalar.hpp"
 #include "zipper/expression/detail/ExpressionTraits.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
+#include "zipper/expression/detail/SparseSlice.hpp"
 
 namespace zipper::expression {
 namespace unary {
@@ -28,10 +29,12 @@ struct expression::detail::ExpressionTraits<
     using value_type = std::decay_t<decltype(std::declval<const Op &>()(
         std::declval<const typename child_traits::value_type &>()))>;
 
-    /// Propagate has_index_set when the Op preserves zeros.
-    constexpr static bool has_index_set =
-        child_traits::has_index_set
-        && zipper::expression::detail::ZeroPreservingUnaryOp<Op>;
+    static constexpr bool runtime_bound = false;
+    static constexpr bool preserves_zero =
+        (child_traits::has_index_set || HasSparseSlices<Child>)
+        && PreservesUnaryZero<Op, typename child_traits::value_type, value_type>;
+    static constexpr bool has_index_set =
+        child_traits::has_index_set && preserves_zero;
 
     /// `-X` of an accumulable X accumulates too (alpha negated).
     constexpr static bool is_negation =
@@ -49,7 +52,10 @@ namespace unary {
             Operation>
     class CoefficientWiseOperation
       : public UnaryExpressionBase<CoefficientWiseOperation<Child, Operation>,
-                                   Child> {
+                                   Child>,
+        public expression::detail::TransformSparseSlices<
+            Child, expression::detail::ExpressionTraits<
+                       CoefficientWiseOperation<Child, Operation>>> {
       public:
         using self_type = CoefficientWiseOperation<Child, Operation>;
         using Base = UnaryExpressionBase<self_type, Child>;
@@ -153,7 +159,7 @@ namespace unary {
         }
 
       private:
-        Operation m_op;
+        [[no_unique_address]] Operation m_op;
     };
 
     template <typename Op, zipper::concepts::Expression B>

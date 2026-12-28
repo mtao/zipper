@@ -131,17 +131,27 @@ class SparseCompressedAccessor
 
     // ── Element access ────────────────────────────────────────────────────
 
+    static constexpr auto default_value() -> element_type { return element_type(0); }
+
     /// Read any element. Returns 0 for non-stored entries.
     /// For CSR: m_data stores (row, col) order — pass indices directly.
     /// For CSC: m_data stores (col, row) order — swap indices.
     template <typename... Indices>
     auto coeff(Indices &&...indices) const -> element_type {
+        return coeff_or(default_value(), std::forward<Indices>(indices)...);
+    }
+
+    template <typename... Indices>
+    auto coeff_or(const element_type &fallback, Indices... indices) const
+        -> element_type {
         if constexpr (rank() == 1 || is_csr) {
-            return m_data.coeff(static_cast<index_type>(indices)...);
+            return m_data.coeff_or(fallback, static_cast<index_type>(indices)...);
         } else {
-            return coeff_swapped(
-                std::make_index_sequence<sizeof...(Indices)>{},
-                std::forward_as_tuple(std::forward<Indices>(indices)...));
+            const auto tuple = std::tie(indices...);
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return m_data.coeff_or(fallback, static_cast<index_type>(
+                    std::get<sizeof...(I) - 1 - I>(tuple))...);
+            }(std::index_sequence_for<Indices...>{});
         }
     }
 
@@ -373,14 +383,6 @@ class SparseCompressedAccessor
     // ── CSC index-swapping helpers (rank-2 only) ────────────────────────
     // For CSC, user passes (row, col) but m_data expects (col, row).
     // We reverse the tuple of indices before forwarding to m_data.
-    template <std::size_t... Is, typename Tuple>
-    auto coeff_swapped(std::index_sequence<Is...>, Tuple &&t) const
-        -> element_type {
-        constexpr auto N = sizeof...(Is);
-        return m_data.coeff(
-            static_cast<index_type>(std::get<N - 1 - Is>(t))...);
-    }
-
     template <std::size_t... Is, typename Tuple>
     auto coeff_ref_swapped(std::index_sequence<Is...>, Tuple &&t)
         -> value_type & {
