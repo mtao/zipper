@@ -7,15 +7,19 @@
 // - Dynamic-extent vectors
 // - MatrixBase::as_triangular<Mode>().solve(b) convenience API
 
+#include <zipper/utils/solver/solve.hpp>
+
 #include <zipper/Matrix.hpp>
 #include <zipper/Vector.hpp>
+#include <zipper/expression/nullary/Identity.hpp>
 #include <zipper/expression/unary/TriangularView.hpp>
-#include <zipper/utils/solver/result.hpp>
 
 #include "catch_include.hpp"
 
 using namespace zipper;
 using namespace zipper::expression;
+using zipper::utils::solver::solve;
+using zipper::utils::solver::triangular_solve;
 
 template <typename MatrixType, typename VectorType>
 concept HasTriangularSolve =
@@ -25,6 +29,26 @@ concept HasTriangularSolve =
 
 static_assert(!HasTriangularSolve<Matrix<double, 2, 3>, Vector<double, 2>>);
 static_assert(!HasTriangularSolve<Matrix<double, 2, 2>, Vector<double, 3>>);
+
+template <typename M, typename B>
+concept HasFreeSolve = requires(const M &matrix, const B &rhs) {
+    solve(matrix, rhs);
+};
+
+using Dense = Matrix<double, 2, 2>;
+using Rhs = Vector<double, 2>;
+using Lower = decltype(lower(std::declval<const Dense &>()));
+using RectangularLower = decltype(lower(std::declval<Matrix<double, 2, 3> &>()));
+using OffDiagonal = decltype(std::declval<Dense &>()
+                                 .as_triangular<TriangularMode::OffDiagonal>());
+static_assert(Triangular<const Lower &>);
+static_assert(triangular_traits_t<const Lower &>::mode == TriangularMode::Lower);
+static_assert(!Triangular<Dense>);
+static_assert(!Triangular<OffDiagonal>);
+static_assert(!HasFreeSolve<Dense, Rhs>);
+static_assert(!HasFreeSolve<OffDiagonal, Rhs>);
+static_assert(!HasFreeSolve<RectangularLower, Rhs>);
+static_assert(!HasFreeSolve<Lower, Vector<double, 3>>);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Lower triangular solve (forward substitution)
@@ -159,6 +183,11 @@ TEST_CASE("triangular_solve strictly_upper fails",
 
     REQUIRE(!result.has_value());
     CHECK(result.error().kind == utils::solver::SolverError::Kind::breakdown);
+
+    const auto free_result = solve(strictly_upper(M), b);
+    REQUIRE_FALSE(free_result);
+    CHECK(free_result.error().kind == result.error().kind);
+    CHECK(free_result.error().message == result.error().message);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -281,7 +310,7 @@ TEST_CASE("triangular_solve_rejects_dynamic_nonsquare_matrix",
     VectorX<double> rhs{1.0, 2.0};
 
     const auto result =
-        matrix.as_triangular<TriangularMode::Lower>().solve(rhs);
+        triangular_solve(lower(matrix), rhs);
 
     REQUIRE_FALSE(result);
     CHECK(result.error().kind == utils::solver::SolverError::Kind::invalid_input);
@@ -293,8 +322,53 @@ TEST_CASE("triangular_solve_rejects_dynamic_rhs_mismatch",
     VectorX<double> rhs{1.0, 2.0, 3.0};
 
     const auto result =
-        matrix.as_triangular<TriangularMode::Lower>().solve(rhs);
+        solve(lower(matrix), rhs);
 
     REQUIRE_FALSE(result);
     CHECK(result.error().kind == utils::solver::SolverError::Kind::invalid_input);
+}
+
+TEST_CASE("triangular_solve_transpose_without_expression_member_solve",
+          "[triangular_solve]") {
+    const Dense matrix{{99.0, 2.0}, {3.0, 99.0}};
+    const auto transposed = matrix.as_triangular<TriangularMode::UnitLower>().transpose();
+    using Transpose = decltype(transposed);
+    static_assert(triangular_traits_t<Transpose>::mode == TriangularMode::UnitUpper);
+    static_assert(!zipper::concepts::DirectSolver<Transpose::expression_type>);
+
+    const Rhs rhs{8.0, 2.0};
+    const auto result = solve(transposed.expression(), rhs);
+    REQUIRE(result);
+    CHECK((*result)(0ul) == 2.0);
+    CHECK((*result)(1ul) == 2.0);
+
+    const auto member_result = transposed.solve(rhs);
+    REQUIRE(member_result);
+    CHECK((*member_result)(0ul) == (*result)(0ul));
+    CHECK((*member_result)(1ul) == (*result)(1ul));
+}
+
+TEST_CASE("triangular_solve_gauss_seidel_sweeps", "[triangular_solve]") {
+    const Dense A{{4.0, 2.0}, {3.0, 5.0}};
+    const Rhs b{8.0, 9.0};
+    const Rhs x_old{1.0, 2.0};
+    const MatrixBase I = nullary::Identity<double, 2, 2>{};
+
+    const auto forward = triangular_solve(lower(A), b - strictly_upper(A) * x_old);
+    REQUIRE(forward);
+    CHECK((*forward)(0ul) == Catch::Approx(1.0));
+    CHECK((*forward)(1ul) == Catch::Approx(1.2));
+
+    const auto shifted = A - I;
+    static_assert(!Triangular<decltype(shifted)>);
+    const auto shifted_forward = triangular_solve(
+        lower(shifted), b - strictly_upper(shifted) * x_old);
+    REQUIRE(shifted_forward);
+    CHECK((*shifted_forward)(0ul) == Catch::Approx(4.0 / 3.0));
+    CHECK((*shifted_forward)(1ul) == Catch::Approx(5.0 / 4.0));
+
+    const auto backward = solve(upper(A - I), b - strictly_lower(A - I) * x_old);
+    REQUIRE(backward);
+    CHECK((*backward)(0ul) == Catch::Approx(5.0 / 3.0));
+    CHECK((*backward)(1ul) == Catch::Approx(1.5));
 }

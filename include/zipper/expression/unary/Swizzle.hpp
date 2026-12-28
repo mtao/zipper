@@ -8,6 +8,7 @@
 #include "zipper/expression/detail/AssignHelper.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
 #include "zipper/storage/layout_permuted.hpp"
+#include "zipper/triangular_traits.hpp"
 
 namespace zipper::expression {
 namespace unary {
@@ -16,6 +17,25 @@ namespace unary {
     class Swizzle;
 
 } // namespace unary
+
+} // namespace zipper::expression
+
+namespace zipper {
+
+/// A matrix transpose reverses triangular orientation and preserves the diagonal.
+template <concepts::QualifiedRankedExpression<2> E>
+    requires Triangular<E>
+struct triangular_traits<expression::unary::Swizzle<E, 1, 0>> {
+    // Toggle the two orientation bits; keep the diagonal bits.
+    static constexpr auto mode = static_cast<expression::TriangularMode>(
+        static_cast<unsigned>(triangular_traits_t<E>::mode) ^
+        static_cast<unsigned>(expression::TriangularMode::Lower |
+                              expression::TriangularMode::Upper));
+};
+
+} // namespace zipper
+
+namespace zipper::expression {
 
 /// Implementation details for Swizzle expressions.
 ///

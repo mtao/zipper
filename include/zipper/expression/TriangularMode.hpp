@@ -78,5 +78,13 @@ consteval auto is_valid_triangular_mode() -> bool {
            !(has_unit_diag && has_zero_diag);
 }
 
+/// True for a single lower or upper triangle (not an off-diagonal view).
+template <TriangularMode Mode>
+consteval auto is_single_triangle() -> bool {
+    return is_valid_triangular_mode<Mode>() &&
+           (has_flag(Mode, TriangularMode::Lower) !=
+            has_flag(Mode, TriangularMode::Upper));
+}
+
 } // namespace zipper::expression
 #endif

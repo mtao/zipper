@@ -235,19 +235,20 @@ class MatrixBase : public ZipperBase<MatrixBase, Expr> {
         return MatrixBase<ViewType>(std::in_place, std::forward<Self>(self).expression());
     }
 
-    /// @brief Solve A * x = b, forwarding to the underlying expression's
-    ///        `.solve()` method.
-    ///
-    /// This overload is only available when the underlying expression type
-    /// satisfies the `DirectSolver` concept (e.g. when this MatrixBase wraps
-    /// a TriangularView, or a decomposition result).
+    /// @brief Solve A * x = b using known triangular structure or the
+    ///        underlying expression's `.solve()` method.
     template<concepts::Vector BDerived>
-        requires(concepts::DirectSolver<expression_type> &&
+        requires((Triangular<expression_type> ||
+                  concepts::DirectSolver<expression_type>) &&
                  utils::decomposition::detail::StaticallySquare<MatrixBase> &&
                  utils::decomposition::detail::StaticallyCompatibleRhs<
                      MatrixBase, BDerived>)
     auto solve(const BDerived &b) const {
-        return expression().solve(b);
+        if constexpr (Triangular<expression_type>) {
+            return utils::solver::triangular_solve(expression(), b);
+        } else {
+            return expression().solve(b);
+        }
     }
 
     template<concepts::IndexSlice Slice, typename Self>
@@ -349,6 +350,34 @@ namespace concepts::detail {
     template<typename T>
     struct IsZipperBase<MatrixBase<T>> : std::true_type {};
 }// namespace concepts::detail
+
+/// View a matrix expression as lower triangular, including the diagonal.
+template <concepts::Matrix M>
+auto lower(M &&matrix) {
+    return std::forward<M>(matrix)
+        .template as_triangular<expression::TriangularMode::Lower>();
+}
+
+/// View a matrix expression as upper triangular, including the diagonal.
+template <concepts::Matrix M>
+auto upper(M &&matrix) {
+    return std::forward<M>(matrix)
+        .template as_triangular<expression::TriangularMode::Upper>();
+}
+
+/// View the entries beneath the diagonal, with all other entries zero.
+template <concepts::Matrix M>
+auto strictly_lower(M &&matrix) {
+    return std::forward<M>(matrix)
+        .template as_triangular<expression::TriangularMode::StrictlyLower>();
+}
+
+/// View the entries above the diagonal, with all other entries zero.
+template <concepts::Matrix M>
+auto strictly_upper(M &&matrix) {
+    return std::forward<M>(matrix)
+        .template as_triangular<expression::TriangularMode::StrictlyUpper>();
+}
 
 }// namespace zipper
 #endif

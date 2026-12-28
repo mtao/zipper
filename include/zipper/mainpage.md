@@ -80,7 +80,6 @@ zipper also supports a few higher order tools like linear solvers and views.
 
 ```cpp
 #include <zipper/utils/solver/conjugate_gradient.hpp>
-#include <zipper/utils/solver/triangular_solve.hpp>
 #include <zipper/utils/decomposition/qr.hpp>
 #include <zipper/utils/inverse.hpp>
 
@@ -94,16 +93,49 @@ if (result) {
     int iters = result->iterations;
 }
 
-// Triangular solve (direct, O(n^2))
-auto L = triangular_view<TriangularMode::Lower>(A);
-auto x = solver::triangular_solve(L, b);
-
 // QR solve (for square or overdetermined systems)
-auto x = decomposition::qr_solve(A, b);
+auto qr_result = decomposition::qr_solve(A, b);
 
 // Matrix inverse
-Matrix<double, 3, 3> Ainv = inverse(A);
+auto Ainv = inverse(A);
 ```
+
+Triangular solves select forward or back substitution from the input's
+compile-time structure. `zipper::Triangular<T>` identifies a lower or upper
+triangle, and `zipper::triangular_traits_t<T>::mode` describes its orientation
+and diagonal (stored, unit, or zero). Plain dense matrices and off-diagonal
+views are unclassified by the concept. Strictly triangular inputs return a
+singularity error if used as the coefficient matrix of a solve.
+
+For example, one Gauss–Seidel sweep for `A * x = b` uses the strict opposite
+triangle to form the right-hand side. A shifted system `A - I` can stay lazy:
+
+```cpp
+#include <zipper/Matrix.hpp>
+#include <zipper/expression/nullary/Identity.hpp>
+#include <zipper/utils/solver/solve.hpp>
+
+using namespace zipper;
+using zipper::utils::solver::solve;
+using zipper::utils::solver::triangular_solve;
+
+const Matrix<double, 2, 2> A{{4.0, 2.0}, {3.0, 5.0}};
+const Vector<double, 2> b{8.0, 9.0}, x_old{1.0, 2.0};
+const MatrixBase I = expression::nullary::Identity<double, 2, 2>{};
+
+auto forward = triangular_solve(lower(A), b - strictly_upper(A) * x_old);
+
+auto shifted = A - I;
+auto shifted_forward = triangular_solve(
+    lower(shifted), b - strictly_upper(shifted) * x_old);
+
+// The generic solve entry point selects triangular_solve for this input.
+auto backward = solve(upper(shifted), b - strictly_lower(shifted) * x_old);
+```
+
+Each call returns `std::expected<Vector<...>, SolverError>`. Check the result
+before using it as the next iterate. The member form `lower(A).solve(rhs)`
+uses the same substitution implementation.
 
 ## Architecture
 

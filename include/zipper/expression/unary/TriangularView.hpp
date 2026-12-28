@@ -39,9 +39,6 @@
 #include "zipper/concepts/Vector.hpp"
 #include "zipper/expression/TriangularMode.hpp"
 #include "zipper/expression/detail/IndexSet.hpp"
-#include "zipper/utils/decomposition/detail/shape_concepts.hpp"
-#include "zipper/utils/decomposition/detail/shape_validation.hpp"
-#include "zipper/utils/solver/detail/triangular_substitute.hpp"
 
 namespace zipper::expression {
 
@@ -64,6 +61,22 @@ template <TriangularMode Mode,
 class TriangularView;
 
 } // namespace unary
+
+} // namespace zipper::expression
+
+#include "zipper/utils/solver/triangular_solve.hpp"
+
+namespace zipper {
+template <expression::TriangularMode Mode,
+          concepts::QualifiedExpression ExpressionType>
+    requires expression::ValidTriangularView<Mode, ExpressionType> &&
+             (expression::is_single_triangle<Mode>())
+struct triangular_traits<expression::unary::TriangularView<Mode, ExpressionType>> {
+    static constexpr auto mode = Mode;
+};
+} // namespace zipper
+
+namespace zipper::expression {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ExpressionTraits specialization for TriangularView.
@@ -349,8 +362,7 @@ public:
     /// @return `std::expected<Vector<T, Dim>, SolverError>` — the solution
     ///         on success, or a breakdown error on zero pivot.
     template <zipper::concepts::Vector BDerived>
-        requires(!(has_flag(Mode, TriangularMode::Lower) &&
-                    has_flag(Mode, TriangularMode::Upper))) &&
+        requires zipper::Triangular<TriangularView> &&
                 zipper::utils::decomposition::detail::StaticallySquare<
                     TriangularView> &&
                 zipper::utils::decomposition::detail::StaticallyCompatibleRhs<
@@ -360,39 +372,7 @@ public:
             zipper::Vector<typename BDerived::value_type,
                            BDerived::extents_type::static_extent(0)>,
             zipper::utils::solver::SolverError> {
-        using T = typename BDerived::value_type;
-        constexpr auto Dim = BDerived::extents_type::static_extent(0);
-
-        using ResultVec = zipper::Vector<T, Dim>;
-        using Result =
-            std::expected<ResultVec, zipper::utils::solver::SolverError>;
-
-        if (auto valid = zipper::utils::decomposition::detail::validate_square(
-                *this, "Triangular solve");
-            !valid) {
-            return Result{std::unexpected(std::move(valid.error()))};
-        }
-        if (auto valid = zipper::utils::decomposition::detail::validate_rhs(
-                this->extent(0), b, "Triangular solve");
-            !valid) {
-            return Result{std::unexpected(std::move(valid.error()))};
-        }
-
-        ResultVec x(b);
-
-        std::expected<void, zipper::utils::solver::SolverError> status;
-        if constexpr (has_flag(Mode, TriangularMode::Lower)) {
-            status = zipper::utils::solver::detail::
-                forward_substitute_inplace<Mode>(*this, x);
-        } else {
-            status = zipper::utils::solver::detail::
-                back_substitute_inplace<Mode>(*this, x);
-        }
-
-        if (!status) {
-            return Result{std::unexpected(std::move(status.error()))};
-        }
-        return Result{std::move(x)};
+        return zipper::utils::solver::triangular_solve(*this, b);
     }
 };
 
